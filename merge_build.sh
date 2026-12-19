@@ -20,16 +20,12 @@ CHECK_PARAM() {
         exit 1
     fi
 
-    # 检测是否需要使用XAPK构建模式
-    # 对于国际服务器（EN、JP、KR）和TW服务器，使用XAPK模式
-    # 这些服务器通常通过apkeep直接下载，不需要APK_URL参数
     case "${GAME_SERVER}" in
         "TW" | "EN" | "JP" | "KR")
             BUILD_TYPE="XAPK"
             echo "检测到需要使用XAPK构建模式: ${GAME_SERVER}"
             ;;
         *)
-            # 其他服务器需要提供APK下载链接
             if [ -z "${APK_URL}" ]; then
                 echo "APK下载链接不能为空"
                 exit 1
@@ -66,16 +62,23 @@ DOWNLOAD_APKEEP() {
     local REPO="apkeep"
     local LIB_PLATFORM="x86_64-unknown-linux-gnu"
     local FILENAME="apkeep"
+    local FALLBACK_URL="https://github.com/${OWNER}/${REPO}/releases/latest/download/apkeep-${LIB_PLATFORM}"
 
     echo "正在下载apkeep工具..."
-    local API_RESPONSE=$(curl -s "https://api.github.com/repos/${OWNER}/${REPO}/releases/latest")
-    local DOWNLOAD_LINK=$(echo "${API_RESPONSE}" | jq -r ".assets[] | select(.name | contains(\"${LIB_PLATFORM}\")) | .browser_download_url" | head -n 1)
-    if [ -z "${DOWNLOAD_LINK}" ] || [ "${DOWNLOAD_LINK}" == "null" ]; then
-        echo "无法找到Apkeep下载链接"
-        exit 1
+    local CURL_OPTS=(-s)
+    if [ -n "${GITHUB_TOKEN:-}" ]; then
+        CURL_OPTS+=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
     fi
 
-    curl -L -o "${DOWNLOAD_DIR}/${FILENAME}" "${DOWNLOAD_LINK}"
+    local API_RESPONSE=$(curl "${CURL_OPTS[@]}" "https://api.github.com/repos/${OWNER}/${REPO}/releases/latest")
+    local DOWNLOAD_LINK=$(echo "${API_RESPONSE}" | jq -r ".assets[]? | select(.name | contains(\"${LIB_PLATFORM}\")) | .browser_download_url" | head -n 1)
+
+    if [ -z "${DOWNLOAD_LINK}" ] || [ "${DOWNLOAD_LINK}" == "null" ]; then
+        echo "警告: API 获取 Apkeep 下载链接失败，使用备用固定直链..."
+        DOWNLOAD_LINK="${FALLBACK_URL}"
+    fi
+
+    curl -L -f -o "${DOWNLOAD_DIR}/${FILENAME}" "${DOWNLOAD_LINK}"
     if [ $? -eq 0 ]; then
         echo "Apkeep下载成功！文件保存至：${DOWNLOAD_DIR}/${FILENAME}"
         chmod +x "${DOWNLOAD_DIR}/${FILENAME}"
@@ -90,23 +93,31 @@ DOWNLOAD_APKTOOL() {
     local OWNER="iBotPeaches"
     local REPO="Apktool"
     local FILENAME="apktool.jar"
+    local FALLBACK_URL=""
 
     echo "正在下载Apktool..."
-    # 新增判断：修复TW在新版Apktool反编译 Androidmanifest.xml 时报错
     if [ "${GAME_SERVER}" == "TW" ]; then
-    API_URL="https://api.github.com/repos/${OWNER}/${REPO}/releases/tags/v2.12.1"
+        API_URL="https://api.github.com/repos/${OWNER}/${REPO}/releases/tags/v2.12.1"
+        FALLBACK_URL="https://github.com/${OWNER}/${REPO}/releases/download/v2.12.1/apktool_2.12.1.jar"
     else
-    API_URL="https://api.github.com/repos/${OWNER}/${REPO}/releases/latest"
-    fi
-    
-    local API_RESPONSE=$(curl -s "${API_URL}")
-    local DOWNLOAD_LINK=$(echo "${API_RESPONSE}" | jq -r '.assets[] | select(.name | endswith(".jar")) | .browser_download_url' | head -n 1)
-    if [ -z "${DOWNLOAD_LINK}" ] || [ "${DOWNLOAD_LINK}" == "null" ]; then
-        echo "无法找到Apktool下载链接"
-        exit 1
+        API_URL="https://api.github.com/repos/${OWNER}/${REPO}/releases/latest"
+        FALLBACK_URL="https://github.com/${OWNER}/${REPO}/releases/download/v3.0.3/apktool_3.0.3.jar"
     fi
 
-    curl -L -o "${DOWNLOAD_DIR}/${FILENAME}" "${DOWNLOAD_LINK}"
+    local CURL_OPTS=(-s)
+    if [ -n "${GITHUB_TOKEN:-}" ]; then
+        CURL_OPTS+=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
+    fi
+
+    local API_RESPONSE=$(curl "${CURL_OPTS[@]}" "${API_URL}")
+    local DOWNLOAD_LINK=$(echo "${API_RESPONSE}" | jq -r '.assets[]? | select(.name | endswith(".jar")) | .browser_download_url' | head -n 1)
+
+    if [ -z "${DOWNLOAD_LINK}" ] || [ "${DOWNLOAD_LINK}" == "null" ]; then
+        echo "警告: API 获取 Apktool 下载链接失败，使用备用固定直链..."
+        DOWNLOAD_LINK="${FALLBACK_URL}"
+    fi
+
+    curl -L -f -o "${DOWNLOAD_DIR}/${FILENAME}" "${DOWNLOAD_LINK}"
     if [ $? -eq 0 ]; then
         echo "Apktool下载成功！文件保存至：${DOWNLOAD_DIR}/${FILENAME}"
     else
@@ -129,7 +140,6 @@ DOWNLOAD_MOD_MENU() {
 
     echo "找到 MOD APK: ${MOD_APK}"
 
-    # 从文件名提取版本号（如 AL_Mod_Maker_3.2.1.apk → 3.2.1）
     local MOD_FILENAME=$(basename "${MOD_APK}")
     JMBQ_VERSION=$(echo "${MOD_FILENAME}" | grep -oP '\d+\.\d+\.\d+' | head -1)
     if [ -z "${JMBQ_VERSION}" ]; then
@@ -137,7 +147,6 @@ DOWNLOAD_MOD_MENU() {
     fi
     echo "MOD 版本: ${JMBQ_VERSION}"
 
-    # 用 apktool 反编译 MOD APK 到 JMBQ 目录
     echo "正在反编译 MOD APK..."
     java -jar "${DOWNLOAD_DIR}/apktool.jar" d -f "${MOD_APK}" -o "${DOWNLOAD_DIR}/JMBQ"
     if [ $? -ne 0 ]; then
@@ -161,7 +170,6 @@ DOWNLOAD_MOD_MENU() {
 # 下载APK（通用函数，根据构建类型执行不同的下载逻辑）
 DOWNLOAD_APK() {
     if [ "${BUILD_TYPE}" = "XAPK" ]; then
-        # XAPK模式下载逻辑
         echo "正在使用apkeep下载XAPK..."
         "${DOWNLOAD_DIR}/apkeep" -a "${GAME_BUNDLE_ID}" "${DOWNLOAD_DIR}/"
         if [ $? -ne 0 ]; then
@@ -181,10 +189,9 @@ DOWNLOAD_APK() {
         fi
         mv "${DOWNLOAD_DIR}/${GAME_BUNDLE_ID}/${GAME_BUNDLE_ID}.apk" "${DOWNLOAD_DIR}/${GAME_BUNDLE_ID}.apk"
     else
-        # 普通APK模式下载逻辑
         APK_FILENAME="${GAME_SERVER}.apk"
         echo "正在下载APK..."
-        curl -L -o "${DOWNLOAD_DIR}/${APK_FILENAME}" "${APK_URL}"
+        curl -L -f -o "${DOWNLOAD_DIR}/${APK_FILENAME}" "${APK_URL}"
         if [ $? -ne 0 ]; then
             echo "APK下载失败"
             exit 1
@@ -327,13 +334,11 @@ INJECT_MT_PROVIDER() {
     local TARGET_DIR="${DOWNLOAD_DIR}/DECODE_Output"
     local MANIFEST_FILE="${TARGET_DIR}/AndroidManifest.xml"
     
-    # 检查清单文件是否存在，防止路径错误
     if [ ! -f "${MANIFEST_FILE}" ]; then
         echo "错误：找不到 ${MANIFEST_FILE}，解包可能失败或路径不匹配！"
         return 1
     fi
     
-    # 1. 自动获取包名（如果是XAPK则使用预设，如果是APK则从清单提取）
     local CURRENT_PKG=""
     if [ "${BUILD_TYPE}" = "XAPK" ]; then
         CURRENT_PKG="${GAME_BUNDLE_ID}"
@@ -347,7 +352,6 @@ INJECT_MT_PROVIDER() {
     fi
     echo "识别到目标包名: ${CURRENT_PKG}"
 
-    # 2. 拷贝 Smali 文件 (保持 bin/mt/file/content/ 结构)
     mkdir -p "${TARGET_DIR}/smali"
     if [ ! -d "MTDataFilesProvider/bin" ]; then
         echo "未找到 MTDataFilesProvider/bin 目录，请检查路径"
@@ -362,7 +366,6 @@ INJECT_MT_PROVIDER() {
         echo "Smali 文件成功拷贝至 smali_classes3 (规避 64K 限制)"
     fi
     
-    # 3. 修改 AndroidManifest.xml
     if grep -q "MTDataFilesProvider" "${MANIFEST_FILE}"; then
         echo "已存在 MT 组件，跳过修改"
     else
@@ -372,7 +375,6 @@ INJECT_MT_PROVIDER() {
         sed -i "s|</application>|${PROVIDER_XML}${ACTIVITY_XML}</application>|g" "${MANIFEST_FILE}"
         echo "AndroidManifest.xml 注入完成"
 
-        # 二次校验是否注入成功
         if grep -q "MTDataFilesProvider" "${MANIFEST_FILE}"; then
             echo "AndroidManifest.xml 注入成功！"
         else
@@ -560,9 +562,7 @@ main() {
     PRINT_LOGO
     CHECK_PARAM
     
-    # 根据构建类型执行不同的流程
     if [ "${BUILD_TYPE}" = "XAPK" ]; then
-        # XAPK构建流程
         SET_BUNDLE_ID
         DOWNLOAD_APKEEP
         DOWNLOAD_APKTOOL
@@ -579,7 +579,6 @@ main() {
         GET_GAME_VERSION
         REPACK_XAPK
     else
-        # APK构建流程
         DOWNLOAD_APKTOOL
         DOWNLOAD_MOD_MENU
         DOWNLOAD_APK
@@ -594,7 +593,6 @@ main() {
         RENAME_APK
     fi
     
-    # 共同的后续步骤
     CREATE_SPLIT_ARCHIVES
     echo "构建完成！构建类型: ${BUILD_TYPE}"
 }
