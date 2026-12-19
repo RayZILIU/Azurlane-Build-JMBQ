@@ -146,17 +146,11 @@ DOWNLOAD_MOD_MENU() {
     fi
     echo "MOD APK 反编译完成"
 
-    # 合并所有 smali 目录到 smali_classes（兼容 PATCH_APK 的查找逻辑）
-    # apktool 反编译后可能生成 smali、smali_classes2 等目录，
-    # 但 PATCH_APK 中 find 查找的是 smali_classes* 模式，不匹配 smali 目录
-    local SMALI_MERGED="${DOWNLOAD_DIR}/JMBQ/smali_classes"
-    mkdir -p "${SMALI_MERGED}"
-    for dir in "${DOWNLOAD_DIR}/JMBQ"/smali "${DOWNLOAD_DIR}/JMBQ"/smali_classes[0-9]*; do
-        if [ -d "$dir" ]; then
-            cp -rn "$dir/." "${SMALI_MERGED}/"
-            rm -rf "$dir"
-        fi
-    done
+    # 保留 MOD 原本的多 dex 结构，仅将 smali 重命名为 smali_classes 以统一命名
+    # 不能合并所有 smali 目录，否则会导致单个 dex 超过 65535 方法数限制
+    if [ -d "${DOWNLOAD_DIR}/JMBQ/smali" ] && [ ! -d "${DOWNLOAD_DIR}/JMBQ/smali_classes" ]; then
+        mv "${DOWNLOAD_DIR}/JMBQ/smali" "${DOWNLOAD_DIR}/JMBQ/smali_classes"
+    fi
 
     echo "JMBQ目录内容:"
     ls -la "${DOWNLOAD_DIR}/JMBQ" 2>/dev/null || echo "无法列出目录内容"
@@ -267,26 +261,32 @@ PATCH_APK() {
     echo "复制资源文件完成"
 
     local MAX_CLASS_NUM=$(find "${DOWNLOAD_DIR}/DECODE_Output/" -maxdepth 1 -type d -name "smali_classes*" 2>/dev/null | sed 's/.*smali_classes//' | sort -n | tail -1)
-    MAX_CLASS_NUM=${MAX_CLASS_NUM:-3}
+    if [ -z "${MAX_CLASS_NUM}" ]; then
+        MAX_CLASS_NUM=1
+    fi
     local NEW_CLASS_NUM=$((MAX_CLASS_NUM + 1))
-    local NEW_SMALI_DIR="smali_classes${NEW_CLASS_NUM}"
-    
-    # 移除maxdepth限制，确保能找到所有smali_classes目录
-    local SRC_DIR=$(find "${DOWNLOAD_DIR}/JMBQ" -type d -name "smali_classes*" 2>/dev/null | head -1)
+    local FOUND_SRC=0
 
-    if [ -z "${SRC_DIR}" ]; then
-        # 添加详细的错误信息，显示JMBQ目录结构
+    # 逐个复制 MOD 的各个 smali 目录到新的 smali_classesN，避免单 dex 超 64K
+    for SRC_DIR in "${DOWNLOAD_DIR}/JMBQ"/smali_classes "${DOWNLOAD_DIR}/JMBQ"/smali_classes[0-9]*; do
+        if [ -d "${SRC_DIR}" ]; then
+            FOUND_SRC=1
+            local NEW_SMALI_DIR="smali_classes${NEW_CLASS_NUM}"
+            echo "找到MOD补丁目录: ${SRC_DIR} -> 将复制到 ${NEW_SMALI_DIR}"
+            cp -r "${SRC_DIR}" "${DOWNLOAD_DIR}/DECODE_Output/${NEW_SMALI_DIR}" || {
+                echo "错误: 复制 smali 文件失败！"
+                exit 1
+            }
+            NEW_CLASS_NUM=$((NEW_CLASS_NUM + 1))
+        fi
+    done
+
+    if [ "${FOUND_SRC}" -eq 0 ]; then
         echo "错误: MOD 补丁目录中未找到 smali_classes 目录！"
-        echo "JMBQ目录内容:"  
+        echo "JMBQ目录内容:"
         ls -la "${DOWNLOAD_DIR}/JMBQ" 2>/dev/null || echo "无法列出目录内容"
         exit 1
     fi
-    
-    echo "找到MOD补丁目录: ${SRC_DIR}"
-    cp -r "${SRC_DIR}" "${DOWNLOAD_DIR}/DECODE_Output/${NEW_SMALI_DIR}" || {
-        echo "错误: 复制 smali 文件失败！"
-        exit 1
-    }
     echo "smali文件复制完成"
 
     local SMALI_FILE=$(find "${DOWNLOAD_DIR}/DECODE_Output" -type f -name "UnityPlayerActivity.smali")
