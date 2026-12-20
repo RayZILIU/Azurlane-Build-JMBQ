@@ -65,16 +65,11 @@ DOWNLOAD_APKEEP() {
     local FALLBACK_URL="https://github.com/${OWNER}/${REPO}/releases/latest/download/apkeep-${LIB_PLATFORM}"
 
     echo "正在下载apkeep工具..."
-    local CURL_OPTS=(-s)
-    if [ -n "${GITHUB_TOKEN:-}" ]; then
-        CURL_OPTS+=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
-    fi
-
-    local API_RESPONSE=$(curl "${CURL_OPTS[@]}" "https://api.github.com/repos/${OWNER}/${REPO}/releases/latest")
+    local API_RESPONSE=$(curl -s "https://api.github.com/repos/${OWNER}/${REPO}/releases/latest")
     local DOWNLOAD_LINK=$(echo "${API_RESPONSE}" | jq -r ".assets[]? | select(.name | contains(\"${LIB_PLATFORM}\")) | .browser_download_url" | head -n 1)
 
     if [ -z "${DOWNLOAD_LINK}" ] || [ "${DOWNLOAD_LINK}" == "null" ]; then
-        echo "警告: API 获取 Apkeep 下载链接失败，使用备用固定直链..."
+        echo "警告: API 获取 Apkeep 下载链接失败，使用备用直链..."
         DOWNLOAD_LINK="${FALLBACK_URL}"
     fi
 
@@ -103,17 +98,11 @@ DOWNLOAD_APKTOOL() {
         API_URL="https://api.github.com/repos/${OWNER}/${REPO}/releases/latest"
         FALLBACK_URL="https://github.com/${OWNER}/${REPO}/releases/download/v3.0.3/apktool_3.0.3.jar"
     fi
-
-    local CURL_OPTS=(-s)
-    if [ -n "${GITHUB_TOKEN:-}" ]; then
-        CURL_OPTS+=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
-    fi
-
-    local API_RESPONSE=$(curl "${CURL_OPTS[@]}" "${API_URL}")
+    
+    local API_RESPONSE=$(curl -s "${API_URL}")
     local DOWNLOAD_LINK=$(echo "${API_RESPONSE}" | jq -r '.assets[]? | select(.name | endswith(".jar")) | .browser_download_url' | head -n 1)
-
     if [ -z "${DOWNLOAD_LINK}" ] || [ "${DOWNLOAD_LINK}" == "null" ]; then
-        echo "警告: API 获取 Apktool 下载链接失败，使用备用固定直链..."
+        echo "警告: API 获取 Apktool 下载链接失败，使用备用直链..."
         DOWNLOAD_LINK="${FALLBACK_URL}"
     fi
 
@@ -155,14 +144,21 @@ DOWNLOAD_MOD_MENU() {
     fi
     echo "MOD APK 反编译完成"
 
-    # 保留 MOD 原本的多 dex 结构，仅将 smali 重命名为 smali_classes 以统一命名
-    # 不能合并所有 smali 目录，否则会导致单个 dex 超过 65535 方法数限制
+    # 保留 MOD 原本的多 dex 结构，仅将 smali 重命名为 smali_classes
     if [ -d "${DOWNLOAD_DIR}/JMBQ/smali" ] && [ ! -d "${DOWNLOAD_DIR}/JMBQ/smali_classes" ]; then
         mv "${DOWNLOAD_DIR}/JMBQ/smali" "${DOWNLOAD_DIR}/JMBQ/smali_classes"
     fi
 
     echo "JMBQ目录内容:"
     ls -la "${DOWNLOAD_DIR}/JMBQ" 2>/dev/null || echo "无法列出目录内容"
+
+    # 确认 Main.smali 是否存在（包含 unknown 目录）
+    local MAIN_SMALI=$(find "${DOWNLOAD_DIR}/JMBQ" -type f -name "Main.smali" | head -n 1)
+    if [ -n "${MAIN_SMALI}" ]; then
+        echo "已找到 Main.smali: ${MAIN_SMALI}"
+    else
+        echo "警告: 在 JMBQ 中未找到 Main.smali，请检查 AL_Mod_Maker APK 内容！"
+    fi
 
     echo "JMBQ_VERSION=${JMBQ_VERSION}" >> "${GITHUB_ENV}"
 }
@@ -274,13 +270,38 @@ PATCH_APK() {
     local NEW_CLASS_NUM=$((MAX_CLASS_NUM + 1))
     local FOUND_SRC=0
 
-    # 逐个复制 MOD 的各个 smali 目录到新的 smali_classesN，避免单 dex 超 64K
+    # 1. 先处理 apktool 解出的 unknown 根目录散装 smali（Main.smali 通常在这里）
+    local UNKNOWN_ROOT=""
+    if [ -d "${DOWNLOAD_DIR}/JMBQ/unknown" ]; then
+        UNKNOWN_ROOT="${DOWNLOAD_DIR}/JMBQ/unknown"
+    elif [ -d "${DOWNLOAD_DIR}/JMBQ/com" ] || [ -d "${DOWNLOAD_DIR}/JMBQ/org" ] || [ -d "${DOWNLOAD_DIR}/JMBQ/kotlin" ]; then
+        UNKNOWN_ROOT="${DOWNLOAD_DIR}/JMBQ"
+    fi
+
+    if [ -n "${UNKNOWN_ROOT}" ]; then
+        for pkg in com kotlin org; do
+            if [ -d "${UNKNOWN_ROOT}/${pkg}" ]; then
+                FOUND_SRC=1
+                local NEW_SMALI_DIR="smali_classes${NEW_CLASS_NUM}"
+                echo "找到散装补丁目录: ${UNKNOWN_ROOT}/${pkg} -> 复制到 ${NEW_SMALI_DIR}"
+                mkdir -p "${DOWNLOAD_DIR}/DECODE_Output/${NEW_SMALI_DIR}"
+                cp -rf "${UNKNOWN_ROOT}/${pkg}" "${DOWNLOAD_DIR}/DECODE_Output/${NEW_SMALI_DIR}/" || {
+                    echo "错误: 复制散装补丁 ${pkg} 失败！"
+                    exit 1
+                }
+                NEW_CLASS_NUM=$((NEW_CLASS_NUM + 1))
+            fi
+        done
+    fi
+
+    # 2. 逐个复制 MOD 的各个 dex smali 目录到新的 smali_classesN，避免单 dex 超 64K
     for SRC_DIR in "${DOWNLOAD_DIR}/JMBQ"/smali_classes "${DOWNLOAD_DIR}/JMBQ"/smali_classes[0-9]*; do
         if [ -d "${SRC_DIR}" ]; then
             FOUND_SRC=1
             local NEW_SMALI_DIR="smali_classes${NEW_CLASS_NUM}"
             echo "找到MOD补丁目录: ${SRC_DIR} -> 将复制到 ${NEW_SMALI_DIR}"
-            cp -r "${SRC_DIR}" "${DOWNLOAD_DIR}/DECODE_Output/${NEW_SMALI_DIR}" || {
+            mkdir -p "${DOWNLOAD_DIR}/DECODE_Output/${NEW_SMALI_DIR}"
+            cp -rf "${SRC_DIR}/." "${DOWNLOAD_DIR}/DECODE_Output/${NEW_SMALI_DIR}/" || {
                 echo "错误: 复制 smali 文件失败！"
                 exit 1
             }
@@ -289,7 +310,7 @@ PATCH_APK() {
     done
 
     if [ "${FOUND_SRC}" -eq 0 ]; then
-        echo "错误: MOD 补丁目录中未找到 smali_classes 目录！"
+        echo "错误: MOD 补丁目录中未找到任何 smali 内容！"
         echo "JMBQ目录内容:"
         ls -la "${DOWNLOAD_DIR}/JMBQ" 2>/dev/null || echo "无法列出目录内容"
         exit 1
